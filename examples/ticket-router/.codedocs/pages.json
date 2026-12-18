@@ -1,0 +1,181 @@
+{
+ "docs/README.md": {
+  "title": "ticket-router",
+  "generated": true,
+  "sources": []
+ },
+ "docs/api.md": {
+  "title": "API",
+  "generated": true,
+  "sources": [
+   "Dockerfile",
+   "src/api/routes.py",
+   "web/src/api.ts"
+  ]
+ },
+ "docs/architecture.md": {
+  "title": "Architecture",
+  "generated": true,
+  "sources": [
+   ".github/workflows/ci.yml",
+   "Dockerfile",
+   "requirements.txt",
+   "src/classifier/labels.py",
+   "src/db/repo.py",
+   "src/main.py",
+   "tests/test_service.py",
+   "web/package.json",
+   "worker/escalate.go",
+   "worker/go.mod"
+  ]
+ },
+ "docs/code-map.md": {
+  "title": "Code map",
+  "generated": true,
+  "sources": [
+   ".github/workflows/ci.yml",
+   "Dockerfile",
+   "Makefile",
+   "migrations/001_init.sql",
+   "requirements.txt",
+   "src/api/routes.py",
+   "src/classifier/labels.py",
+   "src/classifier/model.py",
+   "src/config.py",
+   "src/core/service.py",
+   "src/db/repo.py",
+   "src/main.py",
+   "tests/test_service.py",
+   "web/package.json",
+   "web/src/TicketForm.tsx",
+   "web/src/api.ts",
+   "worker/escalate.go",
+   "worker/go.mod",
+   "worker/main.go"
+  ]
+ },
+ "docs/configuration.md": {
+  "title": "Configuration",
+  "generated": true,
+  "sources": [
+   ".env.example",
+   "src/classifier/model.py",
+   "src/config.py",
+   "web/src/api.ts",
+   "worker/main.go"
+  ]
+ },
+ "docs/data-model.md": {
+  "title": "Data model",
+  "generated": true,
+  "sources": [
+   "Makefile",
+   "migrations/001_init.sql",
+   "src/classifier/labels.py",
+   "src/classifier/model.py",
+   "src/config.py",
+   "src/db/repo.py",
+   "web/src/api.ts",
+   "worker/escalate.go"
+  ]
+ },
+ "docs/features/README.md": {
+  "title": "Features",
+  "generated": true,
+  "sources": [
+   "src/api/routes.py",
+   "src/classifier/model.py",
+   "src/core/service.py",
+   "src/db/repo.py",
+   "worker/escalate.go"
+  ]
+ },
+ "docs/features/stale-escalation.md": {
+  "title": "Stale ticket escalation",
+  "generated": true,
+  "sources": [
+   "src/classifier/labels.py",
+   "worker/escalate.go",
+   "worker/main.go"
+  ]
+ },
+ "docs/features/submit-and-route.md": {
+  "title": "Submit and auto-route a ticket",
+  "generated": true,
+  "sources": [
+   "src/api/routes.py",
+   "src/classifier/labels.py",
+   "src/classifier/model.py",
+   "src/core/service.py",
+   "src/db/repo.py",
+   "src/main.py",
+   "tests/test_service.py",
+   "web/src/TicketForm.tsx",
+   "web/src/api.ts"
+  ]
+ },
+ "docs/features/view-and-reassign.md": {
+  "title": "View, reassign and close tickets",
+  "generated": true,
+  "sources": [
+   "src/api/routes.py",
+   "src/classifier/labels.py",
+   "src/core/service.py",
+   "src/db/repo.py",
+   "web/src/api.ts"
+  ]
+ },
+ "docs/getting-started.md": {
+  "title": "Getting started",
+  "generated": true,
+  "sources": [
+   ".github/workflows/ci.yml",
+   "Dockerfile",
+   "Makefile",
+   "migrations/001_init.sql",
+   "src/classifier/model.py",
+   "src/config.py",
+   "web/package.json",
+   "worker/go.mod"
+  ]
+ },
+ "docs/glossary.md": {
+  "title": "Glossary",
+  "generated": true,
+  "sources": [
+   "migrations/001_init.sql",
+   "src/api/routes.py",
+   "src/classifier/labels.py",
+   "src/classifier/model.py",
+   "src/config.py",
+   "src/core/service.py",
+   "src/db/repo.py",
+   "worker/escalate.go"
+  ]
+ },
+ "docs/how-to/README.md": {
+  "title": "How-to guides",
+  "generated": true,
+  "sources": []
+ },
+ "docs/how-to/add-a-team.md": {
+  "title": "Add a team",
+  "generated": true,
+  "sources": [
+   "src/classifier/labels.py",
+   "src/classifier/model.py"
+  ]
+ },
+ "docs/how-to/add-an-endpoint.md": {
+  "title": "Add an endpoint",
+  "generated": true,
+  "sources": [
+   "src/api/routes.py",
+   "src/core/service.py",
+   "src/db/repo.py",
+   "src/main.py",
+   "tests/test_service.py",
+   "web/src/api.ts"
+  ]
+ }
+}
