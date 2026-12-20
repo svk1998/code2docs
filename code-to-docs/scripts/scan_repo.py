@@ -572,6 +572,10 @@ ENTRY_PATTERNS = [
 ]
 ENTRY_RES = [(t, re.compile(p, re.M), lab) for t, p, lab in ENTRY_PATTERNS]
 ROUTER_PREFIX_RE = re.compile(r"""(?:APIRouter|Blueprint|Router)\([^)]*?(?:prefix|url_prefix)\s*=\s*['"]([^'"]*)['"]""")
+# `v1 = APIRouter(prefix="/v1")`: the prefix belongs to routes declared on `v1` only
+ROUTER_VAR_PREFIX_RE = re.compile(r"""^[ \t]*(\w+)\s*(?::\s*[\w.]+\s*)?=\s*(?:\w+\.)*(?:APIRouter|Blueprint|Router)\([^)]*?"""
+                                  r"""(?:prefix|url_prefix)\s*=\s*['"]([^'"]*)['"]""", re.M)
+DECORATOR_OBJ_RE = re.compile(r"""@((?:\w+\.)*\w+)\.\w+\(""")
 
 
 def find_entry_points(text: str, lang: str, path: str) -> list[dict]:
@@ -579,10 +583,19 @@ def find_entry_points(text: str, lang: str, path: str) -> list[dict]:
         return []
     out = []
     lines = text.splitlines()
-    prefix = None
-    m = ROUTER_PREFIX_RE.search(text)
-    if m:
-        prefix = m.group(1)
+    var_prefixes = {m.group(1): m.group(2) for m in ROUTER_VAR_PREFIX_RE.finditer(text)}
+    loose_prefix = None
+    if not var_prefixes:  # a prefixed router we can't tie to a name: keep it off the app itself
+        m = ROUTER_PREFIX_RE.search(text)
+        loose_prefix = m.group(1) if m else None
+
+    def prefix_for(decorator_line: str) -> str | None:
+        om = DECORATOR_OBJ_RE.search(decorator_line)
+        obj = om.group(1) if om else ""
+        if var_prefixes:
+            return var_prefixes.get(obj, var_prefixes.get(obj.rsplit(".", 1)[-1]))
+        return loose_prefix if obj.rsplit(".", 1)[-1] not in ("app", "application") else None
+
     for typ, rx, lab in ENTRY_RES:
         for m in rx.finditer(text):
             ln = line_of(text, m.start())
@@ -608,6 +621,8 @@ def find_entry_points(text: str, lang: str, path: str) -> list[dict]:
                         method, route = groups[0].upper(), ""
                     else:
                         method, route = None, ""
+                    if lab == "call" and not route.startswith(("/", "*")):
+                        continue  # `r.get("title")` on a dict, not a route: routes start with / or *
                     if lab == "call" and method in ("USE",):
                         ep["type"] = "middleware"
                 elif lab in ("go-http", "django"):
@@ -615,7 +630,8 @@ def find_entry_points(text: str, lang: str, path: str) -> list[dict]:
                 elif lab == "controller":
                     ep["type"] = "http-controller"
                     route = groups[0] if groups else ""
-                if prefix is not None and lab == "decorator" and route is not None:
+                prefix = prefix_for(line_txt) if lab == "decorator" else None
+                if prefix is not None and route is not None:
                     route = prefix.rstrip("/") + ("/" + route.lstrip("/") if route else "")
                 ep["method"] = method
                 ep["route"] = route
@@ -659,6 +675,18 @@ SPRING_VALUE_RE = re.compile(r"""@Value\(\s*"\$\{([\w.\-]+)(?::([^}]*))?\}"\s*\)
 SETTINGS_CLASS_RE = re.compile(r"class\s+\w+\(\s*(?:pydantic\.)?BaseSettings\s*\)|@ConfigurationProperties|config\.get\(|viper\.")
 
 
+def env_default(name: str, line_txt: str) -> str | None:
+    """The quoted default next to an env var read on this line, e.g. getenv("X", "8080")."""
+    default = None
+    dm = re.search(re.escape(name) + r"""['"]?\s*[,)]\s*['"]([^'"]*)['"]""", line_txt)
+    if dm:
+        default = dm.group(1)
+    dm2 = re.search(re.escape(name) + r"""\s*(?:\?\?|\|\|)\s*['"`]([^'"`]*)['"`]""", line_txt)
+    if dm2:
+        default = dm2.group(1)
+    return default
+
+
 def find_env_vars(text: str, lang: str) -> list[dict]:
     out = {}
     for rx in ENV_RES:
@@ -668,14 +696,8 @@ def find_env_vars(text: str, lang: str) -> list[dict]:
             name = m.group(1)
             ln = line_of(text, m.start())
             line_txt = text.splitlines()[ln - 1].strip()
-            default = None
-            dm = re.search(re.escape(name) + r"""['"]?\s*[,)]\s*['"]([^'"]*)['"]""", line_txt)
-            if dm:
-                default = dm.group(1)
-            dm2 = re.search(re.escape(name) + r"""\s*(?:\?\?|\|\|)\s*['"`]([^'"`]*)['"`]""", line_txt)
-            if dm2:
-                default = dm2.group(1)
-            out.setdefault(name, {"name": name, "line": ln, "default": default, "text": line_txt[:160]})
+            out.setdefault(name, {"name": name, "line": ln, "default": env_default(name, line_txt),
+                                  "text": line_txt[:160]})
     for m in SPRING_VALUE_RE.finditer(text):
         out.setdefault(m.group(1), {"name": m.group(1), "line": line_of(text, m.start()), "default": m.group(2),
                                     "text": m.group(0)})
@@ -933,6 +955,26 @@ def scan(root: Path, scopes: list[str], excludes: list[str], max_kb: int, docs_d
                 env_index.setdefault(e["name"], [])
         except OSError:
             pass
+    # Names from an env example that no env API pattern matched may still be read by name
+    # through a mapping (`env = dict(os.environ)` then `env.get("PORT")`). Record the first
+    # place a source file mentions the name as a string literal, instead of "not read".
+    unread = {n: re.compile(r"""['"]""" + re.escape(n) + r"""['"]""") for n, uses in env_index.items()
+              if not uses}
+    for f in sorted((f for f in files if f["kind"] == "source"), key=lambda f: f["path"]):
+        if not unread:
+            break
+        try:
+            text = (root / f["path"]).read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        for name, rx in list(unread.items()):
+            m = rx.search(text)
+            if m:
+                ln = line_of(text, m.start())
+                line_txt = text.splitlines()[ln - 1].strip()
+                env_index[name].append({"path": f["path"], "line": ln, "default": env_default(name, line_txt),
+                                        "via": "string key"})
+                del unread[name]
 
     entry_index = []
     for f in files:
@@ -1017,7 +1059,8 @@ def write_summary(m: dict) -> str:
         u = uses[0]
         d = f", default `{u['default']}`" if u.get("default") is not None else ""
         more = f" (+{len(uses) - 1} more)" if len(uses) > 1 else ""
-        return f"- `{name}` — {u['path']}#L{u['line']}{d}{more}"
+        via = " (named as a string, likely read through a mapping - confirm in the code)" if u.get("via") else ""
+        return f"- `{name}` — {u['path']}#L{u['line']}{d}{more}{via}"
     section("Environment variables", list(m["env_vars"].items()), env_fmt, 100)
 
     files = m["files"]
