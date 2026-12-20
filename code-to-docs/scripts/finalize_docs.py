@@ -179,6 +179,19 @@ def title_and_blurb(text: str) -> tuple[str | None, str | None]:
 
 
 # --------------------------------------------------------------------------- manifest helpers
+def defines_symbol(line: str, name: str) -> bool:
+    """True if this source line declares `name` (def, class, function, fn, func, const, ...).
+
+    The scan's outline only has top-level symbols and class members, so a function nested in
+    another one is missing from it; this lets a link that lands on such a definition stand
+    instead of being "fixed" onto an unrelated symbol with the same name elsewhere in the file.
+    """
+    n = re.escape(name)
+    return bool(re.search(
+        rf"\b(?:def|class|function\*?|fn|fun|func|sub|interface|struct|enum|trait|type|record|object|module)"
+        rf"\s+(?:\([^)]*\)\s*)?{n}\b|\b(?:const|let|var|val)\s+{n}\s*[=:]", line))
+
+
 def flatten(outline):
     for it in outline or []:
         yield it
@@ -339,7 +352,9 @@ def main(argv=None) -> int:
             if sm and finfo:
                 name = re.split(r"\.|::|#", sm.group(1))[-1]
                 syms = [s for s in flatten(finfo["outline"]) if s["name"] == name]
-                if not syms:
+                if start <= n_lines and defines_symbol(flines[start - 1], name):
+                    pass  # the link lands on a definition of `name` (possibly nested): correct as is
+                elif not syms:
                     if pin_broken:
                         errors.append(f"{where}: `{name}` no longer exists in {dest_rel} (removed or renamed) - "
                                       f"update the text and the link")
