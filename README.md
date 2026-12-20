@@ -39,7 +39,10 @@ What sets it apart from a per-file doc generator:
 - **Incremental updates.** After code changes, only the affected pages are revisited.
 
 See [`examples/ticket-router`](examples/ticket-router/docs/README.md) for a complete
-generated example on a small Python, Go and TypeScript repo.
+generated example on a small Python, Go and TypeScript repo. Its baseline records a commit
+from the repo it was generated in, which isn't in this repository's history. To try update
+mode on it, copy the folder into a git repo of its own, commit, and run `scan_repo.py` and
+`finalize_docs.py --fix` once to set a fresh baseline.
 
 ## Install
 

@@ -21,10 +21,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import posixpath
+import re
 import subprocess
 import sys
 from collections import defaultdict
 from pathlib import Path
+
+LINK_TARGET_RE = re.compile(r"\]\(\s*<?([^)\s#>]+)")
 
 
 def flatten(outline):
@@ -52,16 +56,16 @@ def main(argv=None) -> int:
     repo = Path(a.repo).resolve()
     cd = repo / ".codedocs"
     try:
-        base = json.loads((cd / "baseline.json").read_text())
+        base = json.loads((cd / "baseline.json").read_text(encoding="utf-8"))
     except FileNotFoundError:
         print("No .codedocs/baseline.json - docs were never finalized. Generate docs from scratch instead.")
         return 2
     try:
-        cur = json.loads((cd / "manifest.json").read_text())
+        cur = json.loads((cd / "manifest.json").read_text(encoding="utf-8"))
     except FileNotFoundError:
         print("No .codedocs/manifest.json - run scan_repo.py first.")
         return 2
-    pages = json.loads((cd / "pages.json").read_text()) if (cd / "pages.json").exists() else {}
+    pages = json.loads((cd / "pages.json").read_text(encoding="utf-8")) if (cd / "pages.json").exists() else {}
 
     bf = {f["path"]: f for f in base["files"]}
     cf = {f["path"]: f for f in cur["files"]}
@@ -93,14 +97,17 @@ def main(argv=None) -> int:
     page_text = {}
     for page in pages:
         try:
-            page_text[page] = (repo / page).read_text(errors="replace")
+            page_text[page] = (repo / page).read_text(encoding="utf-8", errors="replace")
         except OSError:
             page_text[page] = ""
 
-    def mentions(page: str, names: list[str]) -> list[str]:
-        import re as _re
-        t = page_text.get(page, "")
-        return [n for n in names if _re.search(r"\b" + _re.escape(n) + r"\b", t)]
+    def mentions(page: str, src: str, names: list[str]) -> list[str]:
+        """Names mentioned on lines that link to src, so `Repo.close` next to a link to repo.py
+        doesn't count as a mention of a `close` removed from service.py."""
+        base_dir = posixpath.dirname(page)
+        lines = [l for l in page_text.get(page, "").splitlines()
+                 if any(posixpath.normpath(posixpath.join(base_dir, t)) == src for t in LINK_TARGET_RE.findall(l))]
+        return [n for n in names if any(re.search(r"\b" + re.escape(n) + r"\b", l) for l in lines)]
     src_to_pages = defaultdict(list)
     for page, info in pages.items():
         for s in info.get("sources", []):
@@ -115,7 +122,7 @@ def main(argv=None) -> int:
             f"{k.replace('_', ' ')}: {', '.join(v)}" for k, v in d.items() if isinstance(v, list) and v)
         gone = d["symbols_removed"] + d["signatures_changed"] + d["env_removed"]
         for page in src_to_pages.get(p, []):
-            hit = mentions(page, gone)
+            hit = mentions(page, p, gone)
             if hit:
                 strong.add(page)
                 reasons[page].append(f"{p}: page mentions changed/removed {', '.join(hit)}")
@@ -158,8 +165,18 @@ def main(argv=None) -> int:
             reasons[top].append("overview may need the new capability mentioned")
             strong.add(top)
 
+    # a squash merge or rebase can drop the baseline commit, and then `git diff <baseline>` fails
+    base_commit = (base.get("git") or {}).get("commit")
+    try:
+        base_in_history = bool(base_commit) and subprocess.run(
+            ["git", "cat-file", "-e", f"{base_commit}^{{commit}}"], cwd=repo, capture_output=True,
+            timeout=30).returncode == 0
+    except Exception:
+        base_in_history = False
+
     result = {
         "baseline_commit": (base.get("git") or {}).get("short"), "current_commit": (cur.get("git") or {}).get("short"),
+        "baseline_commit_in_history": base_in_history,
         "added": added, "removed": removed, "modified": modified, "details": details, "aux_changed": aux_changed,
         "pages_likely_stale": {k: v for k, v in sorted(reasons.items()) if k in strong},
         "pages_to_skim": {k: v for k, v in sorted(reasons.items()) if k not in strong},
@@ -174,10 +191,17 @@ def main(argv=None) -> int:
         out.append("No code changes since the docs were last finalized. Nothing to update.")
         print("\n".join(out))
         return 0
-    if base.get("git") and cur.get("git") and base["git"]["commit"] != cur["git"]["commit"]:
+    if base_commit and not base_in_history:
+        since = (base.get("generated_at") or "")[:10]
+        out += [f"> ⚠️ Baseline commit `{result['baseline_commit']}` is not in this repository's history (squash "
+                f"merge, rebase, or docs copied from another repo), so `git diff` against it won't work. Work from "
+                f"the changes listed below and the current code; `git log --since={since} -- <file>` finds the "
+                f"commits since the docs were generated.", ""]
+    elif base.get("git") and cur.get("git") and base["git"]["commit"] != cur["git"]["commit"]:
         try:
             log = subprocess.run(["git", "log", "--oneline", f"{base['git']['commit']}..{cur['git']['commit']}"],
-                                 cwd=repo, capture_output=True, text=True, timeout=30).stdout.strip()
+                                 cwd=repo, capture_output=True, encoding="utf-8", errors="replace",
+                                 timeout=30).stdout.strip()
             if log:
                 out += ["## Commits", "```", *log.splitlines()[:40], "```", ""]
         except Exception:
@@ -219,4 +243,5 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")  # reports use → ⚠️ 📝; Windows pipes default to cp1252
     sys.exit(main())

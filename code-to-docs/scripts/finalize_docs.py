@@ -14,11 +14,15 @@ What it does (in order):
   6. Indexes      - regenerates the table of contents between
                     <!-- codedocs:toc:start/end --> in docs/README.md and the page
                     lists between <!-- codedocs:index:start/end --> in folder READMEs.
-  7. Stamps       - footer with commit + date on every generated page
-                    (pages carrying <!-- codedocs:generated -->).
+  7. Stamps       - footer with commit + date on generated pages
+                    (pages carrying <!-- codedocs:generated -->), refreshed only when
+                    the page's content changed since the last run.
   8. Baseline     - writes .codedocs/pages.json (page -> source files) and copies
                     manifest.json to baseline.json, so detect_changes.py can later
                     tell which pages a code change affects.
+
+Pages without <!-- codedocs:generated --> belong to a human: --fix never edits them,
+and their problems are reported as warnings so they can't block the baseline.
 
 Steps 6-8 are skipped with --check-only. Exit code 1 if any errors remain.
 
@@ -28,6 +32,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -56,6 +61,25 @@ CODE_EXTS = {"py", "pyi", "go", "rs", "java", "kt", "kts", "scala", "js", "jsx",
              "cpp", "hpp", "cs", "rb", "php", "swift", "m", "mm", "dart", "sql", "sh", "proto", "vue", "md",
              "yml", "yaml", "json", "toml", "cfg", "ini", "txt", "gradle", "xml"}
 PLACEHOLDER_RE = re.compile(r"\{\{[^}]+\}\}|<!--\s*TODO\b|\bTODO\(codedocs\)|\[TBD\]|\bLorem ipsum\b", re.I)
+
+
+# --------------------------------------------------------------------------- file helpers
+def read_text(p: Path) -> str:
+    return p.read_text(encoding="utf-8", errors="replace")
+
+
+def write_text(p: Path, text: str) -> None:
+    """UTF-8 with LF endings, via a temp file so a failed write can't leave the page empty."""
+    tmp = p.with_name(p.name + ".codedocs-tmp")
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+    os.replace(tmp, p)
+
+
+def body_sha(text: str) -> str:
+    """Hash of a page without its footer, to tell whether the content changed since it was stamped."""
+    body = re.sub(re.escape(FOOT_START) + r".*?" + re.escape(FOOT_END), "", text, flags=re.S)
+    return hashlib.sha1(body.rstrip().encode("utf-8")).hexdigest()[:12]
 
 
 # --------------------------------------------------------------------------- markdown helpers
@@ -166,9 +190,11 @@ def slim_baseline(m: dict) -> dict:
     def slim_outline(items):
         return [{"kind": i["kind"], "name": i["name"], "signature": i.get("signature", ""),
                  **({"children": slim_outline(i["children"])} if i.get("children") else {})} for i in items or []]
-    keep = ("version", "generated_at", "repo", "git", "build_files", "config_files", "env_examples",
+    keep = ("version", "generated_at", "git", "build_files", "config_files", "env_examples",
             "schema_files", "aux_hashes")
     out = {k: m.get(k) for k in keep}
+    # the absolute root is machine-specific and would leak a local path into git
+    out["repo"] = {k: v for k, v in (m.get("repo") or {}).items() if k != "root"}
     out["files"] = [{"path": f["path"], "sha": f["sha"], "kind": f["kind"], "trivial": f["trivial"],
                      "outline": slim_outline(f["outline"]),
                      "entry_points": [{k: e.get(k) for k in ("type", "method", "route", "text")} for e in f["entry_points"]],
@@ -179,7 +205,7 @@ def slim_baseline(m: dict) -> dict:
 def load_manifest(repo: Path) -> dict | None:
     p = repo / ".codedocs" / "manifest.json"
     if p.exists():
-        return json.loads(p.read_text())
+        return json.loads(read_text(p))
     return None
 
 
@@ -214,27 +240,31 @@ def main(argv=None) -> int:
 
     anchors_cache: dict[Path, set[str]] = {}
     anchors_path = repo / ".codedocs" / "anchors.json"
-    old_anchors = json.loads(anchors_path.read_text()) if anchors_path.exists() else {}
+    old_anchors = json.loads(read_text(anchors_path)) if anchors_path.exists() else {}
     new_anchors: dict[str, str] = {}
     file_lines_cache: dict[Path, list[str]] = {}
 
     def file_lines(p: Path) -> list[str]:
         if p not in file_lines_cache:
-            file_lines_cache[p] = p.read_text(errors="replace").splitlines()
+            file_lines_cache[p] = read_text(p).splitlines()
         return file_lines_cache[p]
 
     def anchors_of(p: Path) -> set[str]:
         if p not in anchors_cache:
-            anchors_cache[p] = headings_and_anchors(p.read_text(errors="replace"))
+            anchors_cache[p] = headings_and_anchors(read_text(p))
         return anchors_cache[p]
 
     for page in pages:
-        text = page.read_text(errors="replace")
+        text = read_text(page)
         lines = text.splitlines(keepends=True)
         srcs: set[str] = set()
         edits: list[tuple[int, str, str]] = []  # (line_no, old_target, new_target)
+        generated = GEN_MARK in text
+        fix = a.fix and generated  # never rewrite a human-owned page
+        errors_before = len(errors)
         for ln, _, _, is_img, ltext, target in iter_links(text):
             where = f"{rel(page)}:{ln}"
+            e0, w0 = len(errors), len(warnings)
             if re.match(r"^[a-z][a-z0-9+.-]*:", target, re.I) or target.startswith("//"):
                 continue  # external / mailto
             path_part, _, anchor = target.partition("#")
@@ -286,19 +316,20 @@ def main(argv=None) -> int:
                     off = best_line - start
                     new_anchor = f"L{best_line}" + (f"-L{end + off}" if lm.group(2) else "")
                     new_target = f"{path_part}#{new_anchor}"
-                    if a.fix:
+                    if fix:
                         edits.append((ln, target, new_target))
                         fixes.append(f"{where}: {target} -> {new_target} (linked line moved)")
                         new_anchors[f"{rel(page)}|{new_target}"] = pinned
                         continue
                     errors.append(f"{where}: linked line moved {off:+d} to L{best_line} (run with --fix)")
+                    continue
                 else:
                     pin_broken = True
                     warnings.append(f"{where}: the line {target} pointed to was changed or deleted - check the "
                                     f"claim and the link")
             if start > n_lines or end > n_lines or end < start:
                 errors.append(f"{where}: {target} is outside {dest_rel} ({n_lines} lines)")
-            elif not a.fix or pinned is None or flines[start - 1].strip() == pinned:
+            elif not fix or pinned is None or flines[start - 1].strip() == pinned:
                 new_anchors[key] = flines[start - 1].strip()
             sm = SYMBOL_TEXT_RE.match(ltext.strip())
             if sm and (sm.group(1) == dest.name or re.search(r"\.[A-Za-z]{1,5}$", sm.group(1)) and
@@ -326,7 +357,7 @@ def main(argv=None) -> int:
                         if lm.group(2):
                             new_anchor += f"-L{best['end_line']}" if best.get("end_line") else f"-L{end + off}"
                         new_target = f"{path_part}#{new_anchor}"
-                        if a.fix:
+                        if fix:
                             edits.append((ln, target, new_target))
                             fixes.append(f"{where}: {target} -> {new_target}")
                             new_anchors.pop(key, None)
@@ -337,11 +368,18 @@ def main(argv=None) -> int:
                         else:
                             warnings.append(f"{where}: `{name}` moved {off:+d} line(s) to L{best['line']} "
                                             f"(run with --fix)")
+            if len(errors) > e0 + 1 or (len(errors) > e0 and len(warnings) > w0):
+                # one message per link: the last error is the most specific (symbol checks run last)
+                err = errors[-1]
+                if pin_broken and "no longer exists" not in err:
+                    err += " - the linked line's text also changed, so check the claim"
+                del errors[e0:], warnings[w0:]
+                errors.append(err)
         if edits:
             for ln, old, new in edits:
                 lines[ln - 1] = lines[ln - 1].replace(f"]({old})", f"]({new})", 1)
             text = "".join(lines)
-            page.write_text(text)
+            write_text(page, text)
 
         # mermaid lint
         for chunk, lang, start in split_fences(text):
@@ -363,6 +401,11 @@ def main(argv=None) -> int:
             warnings.append(f"{rel(page)}: leftover placeholder '{m.group(0)}'")
         if GEN_MARK in text and not re.search(r"^#\s+\S", text, re.M):
             warnings.append(f"{rel(page)}: no '# Title' heading")
+        if not generated and len(errors) > errors_before:
+            # a human owns this page: report its problems, but don't let them block the baseline
+            warnings += [e.replace(" (run with --fix)", "") + " [human-owned page: tell the user, don't edit]"
+                         for e in errors[errors_before:]]
+            del errors[errors_before:]
         page_sources[rel(page)] = srcs
         all_text[rel(page)] = text
 
@@ -393,7 +436,9 @@ def main(argv=None) -> int:
             coverage.append("Entry points not documented: " + "; ".join(ep_missing[:30]))
         cfg_page = next((t for p, t in all_text.items() if p.endswith("configuration.md")), None)
         env_names = [n for n, uses in manifest["env_vars"].items() if uses]
-        env_missing = [n for n in env_names if n not in (cfg_page if cfg_page is not None else corpus)]
+        env_text = cfg_page if cfg_page is not None else corpus
+        # whole-word match, so PORT isn't "documented" by SUPPORT_EMAIL
+        env_missing = [n for n in env_names if not re.search(r"(?<!\w)" + re.escape(n) + r"(?!\w)", env_text)]
         if env_missing:
             coverage.append(("Env vars missing from configuration.md: " if cfg_page is not None else
                              "Env vars not documented anywhere: ") + ", ".join(env_missing))
@@ -401,9 +446,12 @@ def main(argv=None) -> int:
     # ------------------------------------------------------------------ indexes, stamps, baseline
     wrote = []
     if not a.check_only:
+        cd = repo / ".codedocs"
+        old_meta = json.loads(read_text(cd / "pages.json")) if (cd / "pages.json").exists() else {}
+        shas: dict[str, str] = {}
         infos = {}
         for page in pages:
-            t, b = title_and_blurb(page.read_text(errors="replace"))
+            t, b = title_and_blurb(read_text(page))
             infos[page] = (t or page.stem.replace("-", " ").title(), b)
 
         def entry(target: Path, base: Path) -> str:
@@ -416,7 +464,7 @@ def main(argv=None) -> int:
             return pat.sub(lambda _: f"{start}\n{body}\n{end}", text)
 
         for page in pages:
-            text = page.read_text(errors="replace")
+            text = read_text(page)
             new = text
             if TOC_START in new and TOC_END in new:
                 groups = defaultdict(list)
@@ -439,7 +487,7 @@ def main(argv=None) -> int:
                 for p in pages:
                     if p == page:
                         continue
-                    lines_ = all_text.get(rel(p), p.read_text(errors="replace")).splitlines()
+                    lines_ = all_text.get(rel(p), read_text(p)).splitlines()
                     for i, l in enumerate(lines_):
                         gm = GAP_RE.match(l.strip())
                         if not gm:
@@ -468,28 +516,32 @@ def main(argv=None) -> int:
                 body = [entry(p, page.parent) for p in sibs + subs] or ["_No pages yet._"]
                 new = replace_block(new, IDX_START, IDX_END, "\n".join(body))
             if GEN_MARK in new and manifest:
-                g = manifest.get("git") or {}
-                commit = f"`{g['short']}`" + (" + uncommitted changes" if g.get("dirty") else "") if g else "a non-git tree"
-                footer = (f"{FOOT_START}\n\n---\n<sub>Generated by code-to-docs from {commit} on "
-                          f"{date.today().isoformat()}. Remove the <code>codedocs:generated</code> marker at the top "
-                          f"to stop regeneration of this page.</sub>\n{FOOT_END}")
-                if FOOT_START in new and FOOT_END in new:
-                    new = re.sub(re.escape(FOOT_START) + r".*?" + re.escape(FOOT_END), lambda _: footer, new, flags=re.S)
-                else:
-                    new = new.rstrip("\n") + "\n\n" + footer + "\n"
+                sha = shas[rel(page)] = body_sha(new)
+                has_footer = FOOT_START in new and FOOT_END in new
+                # restamp only when the content changed, so unchanged pages stay out of the diff
+                if not has_footer or old_meta.get(rel(page), {}).get("body_sha") != sha:
+                    g = manifest.get("git") or {}
+                    commit = f"`{g['short']}`" + (" + uncommitted changes" if g.get("dirty") else "") if g else "a non-git tree"
+                    footer = (f"{FOOT_START}\n\n---\n<sub>Generated by code-to-docs from {commit} on "
+                              f"{date.today().isoformat()}. Remove the <code>codedocs:generated</code> marker at the top "
+                              f"to stop regeneration of this page.</sub>\n{FOOT_END}")
+                    if has_footer:
+                        new = re.sub(re.escape(FOOT_START) + r".*?" + re.escape(FOOT_END), lambda _: footer, new, flags=re.S)
+                    else:
+                        new = new.rstrip("\n") + "\n\n" + footer + "\n"
             if new != text:
-                page.write_text(new)
+                write_text(page, new)
                 wrote.append(rel(page))
 
-        cd = repo / ".codedocs"
         cd.mkdir(exist_ok=True)
         meta = {rel(p): {"title": infos[p][0], "generated": GEN_MARK in all_text.get(rel(p), ""),
-                         "sources": sorted(page_sources.get(rel(p), []))} for p in pages}
-        (cd / "pages.json").write_text(json.dumps(meta, indent=1))
+                         "sources": sorted(page_sources.get(rel(p), [])),
+                         **({"body_sha": shas[rel(p)]} if rel(p) in shas else {})} for p in pages}
+        write_text(cd / "pages.json", json.dumps(meta, indent=1))
         if not errors:
-            (cd / "anchors.json").write_text(json.dumps(dict(sorted(new_anchors.items())), indent=0))
+            write_text(cd / "anchors.json", json.dumps(dict(sorted(new_anchors.items())), indent=0))
         if manifest and not errors:
-            (cd / "baseline.json").write_text(json.dumps(slim_baseline(manifest), separators=(",", ":")))
+            write_text(cd / "baseline.json", json.dumps(slim_baseline(manifest), separators=(",", ":")))
 
     # ------------------------------------------------------------------ report
     print(f"Checked {len(pages)} pages in {rel(docs)}/")
@@ -508,4 +560,5 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")  # reports use → ⚠️ 📝; Windows pipes default to cp1252
     sys.exit(main())

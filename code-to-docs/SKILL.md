@@ -13,6 +13,8 @@ what every setting does. Output is plain Markdown in `docs/`, written for GitHub
 `SKILL_DIR` below means the folder containing this file. Scripts need Python 3.9+ and only
 the standard library; if `tree-sitter-language-pack` is installed they use it for more
 accurate outlines of non-Python code, otherwise they fall back to pattern matching.
+Commands below use `python3`; on Windows, where `python3` is often a Microsoft Store
+stub, use `python` or `py -3` instead.
 
 ## Principles
 
@@ -160,11 +162,14 @@ It checks:
 - coverage gaps: important files, entry points and env vars the docs never mention.
 
 It also regenerates the table of contents, folder page lists and the landing page's
-open-questions list, stamps each generated page with the commit, and saves the baseline
-for future updates.
+open-questions list, stamps each generated page whose content changed with the commit,
+and saves the baseline for future updates.
 
 - **Errors** must be fixed; rerun until it exits cleanly. The baseline is only saved when
   there are no errors.
+- **Human-owned pages** (no `codedocs:generated` marker) are never edited by `--fix`. Their
+  problems show up as warnings tagged `[human-owned page]`: list them for the user rather
+  than fixing them.
 - **Warnings and coverage:** decide each one. An undocumented env var usually belongs in
   `configuration.md`; an unlinked important file usually means a feature page missed a
   step. Some gaps are fine (dev tooling); leave those.
@@ -212,7 +217,9 @@ python3 SKILL_DIR/scripts/detect_changes.py <repo>
 
 1. For each listed page, read the diff of its sources (`git diff <baseline-commit> -- <file>`)
    and edit only what is no longer true. Skim pages usually need no edit, but check that
-   behaviour they describe didn't change (a new status value, a changed default).
+   behaviour they describe didn't change (a new status value, a changed default). If the
+   report says the baseline commit is not in history (squash merge, rebase), there is no
+   diff to read: work from its symbol-level changes and the current code instead.
 2. Pages without the `codedocs:generated` marker are human-owned: don't edit them; tell the
    user what looks stale instead.
 3. New uncovered files and new entry points: add to an existing feature, create a new
